@@ -1,7 +1,10 @@
+from pathlib import Path
 import tensorflow as tf
 import pandas as pd
 import joblib
 import sklearn.compose._column_transformer as ct
+
+AI_ROOT = Path(__file__).resolve().parents[2]
 
 # Workaround for unpickling ColumnTransformer saved in scikit-learn <= 1.6.1
 if not hasattr(ct, "_RemainderColsList"):
@@ -9,10 +12,12 @@ if not hasattr(ct, "_RemainderColsList"):
         pass
     ct._RemainderColsList = _RemainderColsList
     
-def load_inference_components(model_path="saved_model/model.keras", preprocessor_path="saved_model/preprocessor.pkl"):
+def load_inference_components(model_path=None, preprocessor_path=None):
     # Load pre-trained model and scikit-learn preprocessor.
-    model = tf.keras.models.load_model(model_path, compile=False)
-    preprocessor = joblib.load(preprocessor_path)
+    resolved_model = Path(model_path) if model_path else AI_ROOT / "saved_model" / "model.keras"
+    resolved_preproc = Path(preprocessor_path) if preprocessor_path else AI_ROOT / "saved_model" / "preprocessor.pkl"
+    model = tf.keras.models.load_model(str(resolved_model), compile=False)
+    preprocessor = joblib.load(str(resolved_preproc))
     return model, preprocessor
 
 

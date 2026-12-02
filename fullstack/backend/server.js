@@ -27,7 +27,8 @@ app.get('/api/health', (req, res) => {
     status: 'ok',
     message: 'EduTrack Backend API is running smoothly',
     supabaseConnected: isConfigured,
-    aiServerConfigured: Boolean(process.env.AI_SERVER_URL),
+    aiServiceBound: Boolean(process.env.AI_SERVICE_URL),
+    aiServerConfigured: Boolean(process.env.AI_SERVICE_URL || process.env.AI_SERVER_URL),
     timestamp: new Date().toISOString()
   });
 });

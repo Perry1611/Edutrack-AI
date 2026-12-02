@@ -134,11 +134,15 @@ const REVERSE_CATEGORICAL_MAP = {
 };
 
 function getAiServerUrl() {
-  let url = (process.env.AI_SERVER_URL || 'http://127.0.0.1:8000').trim().replace(/\/+$/, '');
+  let url = (
+    process.env.AI_SERVICE_URL ||
+    process.env.AI_SERVER_URL ||
+    'http://127.0.0.1:8000'
+  ).trim();
   if (url && !/^https?:\/\//i.test(url)) {
     url = `https://${url}`;
   }
-  return url;
+  return url.endsWith('/') ? url : `${url}/`;
 }
 
 function toPythonCat(key, rawVal, fallback) {
@@ -185,7 +189,8 @@ async function predictWithPythonModel(rawInput) {
       Gender: toPythonCat('Gender', rawInput.Gender, 'Male')
     };
 
-    const res = await fetch(`${aiServerUrl}/predict`, {
+    const predictUrl = new URL('predict', aiServerUrl).toString();
+    const res = await fetch(predictUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
