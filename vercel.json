@@ -1,23 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "services": {
-    "ai": {
-      "root": "AI",
-      "framework": "fastapi",
-      "entrypoint": "api_server.py"
-    },
     "backend": {
       "root": "fullstack/backend",
       "framework": "express",
-      "entrypoint": "server.js",
-      "bindings": [
-        {
-          "type": "service",
-          "service": "ai",
-          "format": "url",
-          "env": "AI_SERVICE_URL"
-        }
-      ]
+      "entrypoint": "server.js"
     },
     "frontend": {
       "root": "fullstack/frontend",

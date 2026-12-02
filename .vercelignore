@@ -1,8 +1,6 @@
+AI
 datascience
 requirements.txt
-AI/venv
-AI/data
-AI/logs
 node_modules
 fullstack/backend/node_modules
 fullstack/frontend/node_modules
