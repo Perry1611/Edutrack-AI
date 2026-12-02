@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { 
-  Sliders, TrendingUp, RotateCcw, Target, 
-  Zap, Flame
+  Sliders, TrendingUp, RotateCcw, Calculator, 
+  Zap, Flame, Loader2
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { simulateWhatIf } from '../services/api';
@@ -9,7 +9,6 @@ import { simulateWhatIf } from '../services/api';
 export default function WhatIfSimulator({ 
   baselineInput, 
   baselineResult, 
-  onApplyTarget,
   onOpenRetakeModal
 }) {
   const recommendations = baselineResult?.topRecommendations || [];
@@ -24,45 +23,43 @@ export default function WhatIfSimulator({
   });
 
   const [simulationResult, setSimulationResult] = useState(null);
+  const [isCalculating, setIsCalculating] = useState(false);
+  const [hasPendingChanges, setHasPendingChanges] = useState(true);
+  const [errorMsg, setErrorMsg] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
 
-  // Run simulation whenever modifications change
-  useEffect(() => {
-    let active = true;
+  async function handleCalculateSimulation() {
+    if (!baselineInput || isCalculating) return;
+    setErrorMsg('');
+    setIsCalculating(true);
 
-    async function executeSimulation() {
-      if (!baselineInput) return;
-      try {
-        const result = await simulateWhatIf(baselineInput, modifications);
-        if (active) {
-          setSimulationResult(result);
-          
-          // Fire celebratory confetti if high potential improvement
-          if (result.numericDelta >= 8) {
-            confetti({
-              particleCount: 40,
-              spread: 60,
-              origin: { y: 0.7 }
-            });
-          }
-        }
-      } catch (err) {
-        console.error('Simulation error:', err);
+    try {
+      const result = await simulateWhatIf(baselineInput, modifications);
+      setSimulationResult(result);
+      setHasPendingChanges(false);
+
+      // Fire celebratory confetti if high potential improvement
+      if (result.numericDelta >= 8) {
+        confetti({
+          particleCount: 40,
+          spread: 60,
+          origin: { y: 0.7 }
+        });
       }
+    } catch (err) {
+      console.error('Simulation error:', err);
+      setErrorMsg('Gagal menghitung skor prediksi. Coba lagi.');
+    } finally {
+      setIsCalculating(false);
     }
-
-    const timer = setTimeout(executeSimulation, 100);
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, [modifications, baselineInput]);
+  }
 
   function handleSliderChange(key, value) {
     setModifications(prev => ({
       ...prev,
       [key]: Number(value)
     }));
+    setHasPendingChanges(true);
   }
 
   function handleReset() {
@@ -71,6 +68,9 @@ export default function WhatIfSimulator({
       resetMods[rec.key] = rec.currentValue;
     });
     setModifications(resetMods);
+    setSimulationResult(null);
+    setHasPendingChanges(false);
+    setErrorMsg('');
   }
 
   const baselineScore = baselineResult?.score || 65;
@@ -265,7 +265,7 @@ export default function WhatIfSimulator({
             
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                Hasil Simulasi Real-Time
+                Hasil Simulasi Prediksi
               </span>
               <span className={`text-xs font-bold px-2.5 py-1 rounded-full border flex items-center gap-1 ${
                 isPositive 
@@ -276,6 +276,12 @@ export default function WhatIfSimulator({
                 {delta} Poin
               </span>
             </div>
+
+            {errorMsg && (
+              <div className="px-3 py-2 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                {errorMsg}
+              </div>
+            )}
 
             {/* Score Comparison Display */}
             <div className="grid grid-cols-2 gap-4">
@@ -325,19 +331,35 @@ export default function WhatIfSimulator({
               </p>
             </div>
 
-            {/* Action CTA: Apply this target */}
+            {/* Action CTA: Calculate simulated prediction */}
             <div className="space-y-3 pt-1">
               <button
                 type="button"
-                onClick={() => {
-                  if (onApplyTarget) {
-                    onApplyTarget(modifications, currentSimScore);
-                  }
-                }}
-                className="w-full py-3.5 px-4 rounded-xl font-bold text-white bg-indigo-600 hover:bg-indigo-700 active:scale-95 transition-all shadow-md shadow-indigo-200 dark:shadow-indigo-950 flex items-center justify-center gap-2 text-sm"
+                onClick={handleCalculateSimulation}
+                disabled={isCalculating}
+                className={`relative w-full py-3.5 px-4 rounded-xl font-bold text-white disabled:opacity-60 disabled:cursor-not-allowed active:scale-95 transition-all duration-300 flex items-center justify-center gap-2 text-sm overflow-hidden ${
+                  hasPendingChanges && !isCalculating
+                    ? 'bg-gradient-to-r from-indigo-600 via-violet-600 to-indigo-600 hover:from-indigo-500 hover:via-violet-500 hover:to-indigo-500 ring-4 ring-indigo-400/40 dark:ring-indigo-500/40 shadow-xl shadow-indigo-500/35 hover:-translate-y-0.5'
+                    : 'bg-indigo-600 hover:bg-indigo-700 shadow-md shadow-indigo-200 dark:shadow-indigo-950'
+                }`}
               >
-                <Target className="w-4 h-4" />
-                <span>Jadikan Ini Target Belajar Saya!</span>
+                {isCalculating ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Menghitung Skor...</span>
+                  </>
+                ) : (
+                  <>
+                    <Calculator className="w-4 h-4" />
+                    <span>Hitung Skor Prediksi</span>
+                    {hasPendingChanges && (
+                      <span className="relative flex h-2.5 w-2.5 ml-1">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-85"></span>
+                        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-300"></span>
+                      </span>
+                    )}
+                  </>
+                )}
               </button>
 
               {/* Asesmen Ulang Button with confirmation modal trigger */}
