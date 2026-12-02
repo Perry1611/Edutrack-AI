@@ -27,6 +27,7 @@ app.get('/api/health', (req, res) => {
     status: 'ok',
     message: 'EduTrack Backend API is running smoothly',
     supabaseConnected: isConfigured,
+    aiServerConfigured: Boolean(process.env.AI_SERVER_URL),
     timestamp: new Date().toISOString()
   });
 });
@@ -341,10 +342,14 @@ app.get('/api/dataset/summary', (req, res) => {
   });
 });
 
-app.listen(PORT, () => {
-  console.log(`===============================================`);
-  console.log(`🚀 EduTrack Backend Server is running on port ${PORT}`);
-  console.log(`📡 URL: http://localhost:${PORT}`);
-  console.log(`⚙️  Supabase Integration: ${isConfigured ? 'CONNECTED' : 'LOCAL DEMO MODE'}`);
-  console.log(`===============================================`);
-});
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`===============================================`);
+    console.log(`🚀 EduTrack Backend Server is running on port ${PORT}`);
+    console.log(`📡 URL: http://localhost:${PORT}`);
+    console.log(`⚙️  Supabase Integration: ${isConfigured ? 'CONNECTED' : 'LOCAL DEMO MODE'}`);
+    console.log(`===============================================`);
+  });
+}
+
+module.exports = app;
