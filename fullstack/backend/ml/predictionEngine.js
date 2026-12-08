@@ -1,10 +1,8 @@
 /**
  * EduTrack AI Prediction Engine
  * Replicates the inference, preprocessing, & recommendations of the Capstone AI model (AI/src/inference/predict.py)
- * Supports hybrid mode: seamlessly queries the Python FastAPI AI server (http://localhost:8000) when running!
+ * Supports hybrid mode: queries the Python FastAPI AI server (Railway or http://localhost:8000) when available!
  */
-
-const AI_SERVER_URL = process.env.AI_SERVER_URL || 'http://127.0.0.1:8000';
 
 // Categorical string to numeric mapping matching AI/src/inference/predict.py
 const CATEGORICAL_MAP = {
@@ -119,43 +117,85 @@ function computeDerivedFeatures(norm) {
   };
 }
 
+const REVERSE_CATEGORICAL_MAP = {
+  Parental_Involvement: ['Low', 'Medium', 'High'],
+  Access_to_Resources: ['Low', 'Medium', 'High'],
+  Extracurricular_Activities: ['No', 'Yes'],
+  Motivation_Level: ['Low', 'Medium', 'High'],
+  Internet_Access: ['No', 'Yes'],
+  Family_Income: ['Low', 'Medium', 'High'],
+  Teacher_Quality: ['Low', 'Medium', 'High'],
+  School_Type: ['Public', 'Private'],
+  Peer_Influence: ['Negative', 'Neutral', 'Positive'],
+  Learning_Disabilities: ['No', 'Yes'],
+  Parental_Education_Level: ['High School', 'College', 'Postgraduate'],
+  Distance_from_Home: ['Near', 'Moderate', 'Far'],
+  Gender: ['Male', 'Female']
+};
+
+function getAiServerUrl() {
+  let url = (
+    process.env.AI_SERVICE_URL ||
+    process.env.AI_SERVER_URL ||
+    'http://127.0.0.1:8000'
+  ).trim();
+  if (url && !/^https?:\/\//i.test(url)) {
+    url = `https://${url}`;
+  }
+  return url.endsWith('/') ? url : `${url}/`;
+}
+
+function toPythonCat(key, rawVal, fallback) {
+  const options = REVERSE_CATEGORICAL_MAP[key];
+  if (rawVal === undefined || rawVal === null || rawVal === '') return fallback;
+  if (typeof rawVal === 'number' && options?.[rawVal] !== undefined) {
+    return options[rawVal];
+  }
+  const str = String(rawVal).trim();
+  if (/^\d+$/.test(str) && options?.[Number(str)] !== undefined) {
+    return options[Number(str)];
+  }
+  return str;
+}
+
 /**
- * Connect to the Python FastAPI server in AI/api_server.py if running
+ * Connect to the Python FastAPI server in AI/api_server.py (local or Railway)
  */
 async function predictWithPythonModel(rawInput) {
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 1200);
+  const aiServerUrl = getAiServerUrl();
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
 
+  try {
     const payload = {
-      Hours_Studied: Number(rawInput.Hours_Studied) || 15,
-      Attendance: Number(rawInput.Attendance) || 75,
-      Parental_Involvement: String(rawInput.Parental_Involvement || 'Medium'),
-      Access_to_Resources: String(rawInput.Access_to_Resources || 'Medium'),
-      Extracurricular_Activities: String(rawInput.Extracurricular_Activities || 'No'),
-      Sleep_Hours: Number(rawInput.Sleep_Hours) || 7,
-      Previous_Scores: Number(rawInput.Previous_Scores) || 70,
-      Motivation_Level: String(rawInput.Motivation_Level || 'Medium'),
-      Internet_Access: String(rawInput.Internet_Access || 'Yes'),
-      Tutoring_Sessions: Number(rawInput.Tutoring_Sessions) || 0,
-      Family_Income: String(rawInput.Family_Income || 'Medium'),
-      Teacher_Quality: String(rawInput.Teacher_Quality || 'Medium'),
-      School_Type: String(rawInput.School_Type || 'Public'),
-      Peer_Influence: String(rawInput.Peer_Influence || 'Neutral'),
-      Physical_Activity: Number(rawInput.Physical_Activity) || 2,
-      Learning_Disabilities: String(rawInput.Learning_Disabilities || 'No'),
-      Parental_Education_Level: String(rawInput.Parental_Education_Level || 'High School'),
-      Distance_from_Home: String(rawInput.Distance_from_Home || 'Near'),
-      Gender: String(rawInput.Gender || 'Male')
+      Hours_Studied: Math.round(Number(rawInput.Hours_Studied) || 15),
+      Attendance: Math.round(Number(rawInput.Attendance) || 75),
+      Parental_Involvement: toPythonCat('Parental_Involvement', rawInput.Parental_Involvement, 'Medium'),
+      Access_to_Resources: toPythonCat('Access_to_Resources', rawInput.Access_to_Resources, 'Medium'),
+      Extracurricular_Activities: toPythonCat('Extracurricular_Activities', rawInput.Extracurricular_Activities, 'No'),
+      Sleep_Hours: Math.round(Number(rawInput.Sleep_Hours) || 7),
+      Previous_Scores: Math.round(Number(rawInput.Previous_Scores) || 70),
+      Motivation_Level: toPythonCat('Motivation_Level', rawInput.Motivation_Level, 'Medium'),
+      Internet_Access: toPythonCat('Internet_Access', rawInput.Internet_Access, 'Yes'),
+      Tutoring_Sessions: Math.round(Number(rawInput.Tutoring_Sessions) ?? 0),
+      Family_Income: toPythonCat('Family_Income', rawInput.Family_Income, 'Medium'),
+      Teacher_Quality: toPythonCat('Teacher_Quality', rawInput.Teacher_Quality, 'Medium'),
+      School_Type: toPythonCat('School_Type', rawInput.School_Type, 'Public'),
+      Peer_Influence: toPythonCat('Peer_Influence', rawInput.Peer_Influence, 'Neutral'),
+      Physical_Activity: Math.round(Number(rawInput.Physical_Activity) ?? 2),
+      Learning_Disabilities: toPythonCat('Learning_Disabilities', rawInput.Learning_Disabilities, 'No'),
+      Parental_Education_Level: toPythonCat('Parental_Education_Level', rawInput.Parental_Education_Level, 'High School'),
+      Distance_from_Home: toPythonCat('Distance_from_Home', rawInput.Distance_from_Home, 'Near'),
+      Gender: toPythonCat('Gender', rawInput.Gender, 'Male')
     };
 
-    const res = await fetch(`${AI_SERVER_URL}/predict`, {
+    const predictUrl = new URL('predict', aiServerUrl).toString();
+    const res = await fetch(predictUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
       signal: controller.signal
     });
-    clearTimeout(timeoutId);
 
     if (res.ok) {
       const data = await res.json();
@@ -165,8 +205,10 @@ async function predictWithPythonModel(rawInput) {
         isFromPythonServer: true
       };
     }
-  } catch {
-    // Python server offline or timeout; will use local Capstone ML model engine
+  } catch (err) {
+    console.warn(`AI server (${aiServerUrl}) unreachable or timed out:`, err.message);
+  } finally {
+    clearTimeout(timeoutId);
   }
   return null;
 }
@@ -427,9 +469,12 @@ async function simulateWhatIf(baselineInput, modifications) {
   const normBaseline = normalizeInput(baselineInput);
   const modifiedInput = { ...normBaseline, ...modifications };
 
-  // Try querying python model for simulation if running
-  const simPython = await predictWithPythonModel(modifiedInput);
-  const baselinePrediction = predictScore(normBaseline);
+  // Try querying python model on Railway/local for both baseline and modified inputs
+  const [basePython, simPython] = await Promise.all([
+    predictWithPythonModel(normBaseline),
+    predictWithPythonModel(modifiedInput)
+  ]);
+  const baselinePrediction = predictScore(normBaseline, basePython?.exactScore);
   const simulatedPrediction = predictScore(modifiedInput, simPython?.exactScore);
 
   const delta = Number((simulatedPrediction.exactScore - baselinePrediction.exactScore).toFixed(1));

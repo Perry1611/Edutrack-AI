@@ -1,0 +1,10 @@
+AI
+datascience
+requirements.txt
+node_modules
+fullstack/backend/node_modules
+fullstack/frontend/node_modules
+fullstack/frontend/dist
+.env
+fullstack/backend/.env
+fullstack/frontend/.env
