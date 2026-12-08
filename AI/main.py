@@ -1,58 +1,110 @@
-import os
 import csv
-import tensorflow as tf
-from src.preprocessing.dataset import load_data, preprocess_data, build_tf_dataset
-from src.training.train import build_model, train_model, save_trained_model
+import os
+import joblib
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.linear_model import LinearRegression
+from sklearn.model_selection import KFold, RandomizedSearchCV
+from sklearn.pipeline import Pipeline
+
+from src.preprocessing.dataset import build_preprocessor, load_and_split_data
 from src.training.evaluate import evaluate_model
-from src.callbacks.callbacks import TrainingMonitorCallback
+
 
 def main():
-    print("--- Loading and Preprocessing Data ---")
-    data = load_data('../student_performance_dataset.csv')
-    (X_train, y_train), (X_val, y_val), (X_test, y_test) = preprocess_data(data)
-    
+    raw_data_path = "data/raw/dataset.csv"  # Sesuaikan nama file CSV Anda di data/raw/
+    saved_model_dir = "saved_model"
+    logs_dir = "logs"
+
+    os.makedirs(saved_model_dir, exist_ok=True)
+    os.makedirs(logs_dir, exist_ok=True)
+
+    print("--- Loading and Splitting Data ---")
+    X_train, X_test, y_train, y_test = load_and_split_data(raw_data_path)
     print(f"Train shapes: {X_train.shape}, {y_train.shape}")
-    
-    batch_size = 32
-    train_ds = build_tf_dataset(X_train, y_train, batch_size)
-    val_ds = build_tf_dataset(X_val, y_val, batch_size)
-    test_ds = build_tf_dataset(X_test, y_test, batch_size)
-    
-    print("--- Building Model ---")
-    input_shape = (X_train.shape[1],)
-    model = build_model(input_shape)
-    model.summary()
-    
-    print("--- Training Model ---")
-    os.makedirs('logs', exist_ok=True)
-    csv_logger = tf.keras.callbacks.CSVLogger('logs/training_log.csv', append=False)
-    custom_callback = TrainingMonitorCallback()
-    early_stop = tf.keras.callbacks.EarlyStopping(monitor='val_mae', patience=30, restore_best_weights=True)
-    lr_reducer = tf.keras.callbacks.ReduceLROnPlateau(monitor='val_mae', factor=0.5, patience=10, min_lr=1e-5)
-    
-    # TensorBoard logs directory
-    tensorboard_cb = tf.keras.callbacks.TensorBoard(log_dir='logs/tensorboard', histogram_freq=1)
-    
-    history = train_model(model, train_ds, val_ds, epochs=300, callbacks=[custom_callback, early_stop, lr_reducer, csv_logger, tensorboard_cb])
-    
-    print("--- Evaluating Model ---")
-    results = evaluate_model(model, test_ds)
-    print(f"Test Evaluation Results [Loss, MAE, MSE, Accuracy]: {results}")
-    
-    # Append test results to CSV log
-    log_path = os.path.join(os.path.dirname(__file__), "logs", "training_log.csv")
-    with open(log_path, "a", newline="") as f:
-        loss_str = f"{results[0]:.10f}"
-        mae_str = f"{results[1]:.10f}"
-        mse_str = f"{results[2]:.10f}"
-        acc_str = f"{results[3]:.10f}"
-        csv.writer(f).writerow(["test", "", "", loss_str, mae_str, mse_str, "", acc_str, "", "", ""])
-        use_vertex = bool(os.getenv("VERTEX_ENDPOINT_ID"))
-        best_model_desc = "Vertex AI endpoint" if use_vertex else "Local TensorFlow model"
-        csv.writer(f).writerow(["best_model", best_model_desc, "", loss_str, mae_str, mse_str, "", acc_str, "", "", ""])
-        print("--- Saving Model ---")
-        save_trained_model(model, "saved_model/model.keras")
-        save_trained_model(model, "saved_model/model.h5")
+    print(f"Test shapes : {X_test.shape}, {y_test.shape}\n")
+
+    # 1. Baseline Model: Multiple Linear Regression (MLR)
+    print("--- Training Multiple Linear Regression (Baseline) ---")
+    mlr_pipeline = Pipeline([
+        ("preprocessor", build_preprocessor(X_train, scale_numeric=True)),
+        ("regressor", LinearRegression()),
+    ])
+    mlr_pipeline.fit(X_train, y_train)
+    mlr_metrics = evaluate_model(
+        mlr_pipeline, X_train, y_train, X_test, y_test, "Multiple Linear Regression"
+    )
+
+    # 2. Main Model: Random Forest Regressor + Hyperparameter Tuning
+    print("--- Training & Tuning Random Forest Regressor ---")
+    rf_base = Pipeline([
+        ("preprocessor", build_preprocessor(X_train, scale_numeric=False)),
+        ("regressor", RandomForestRegressor(random_state=42, n_jobs=-1)),
+    ])
+
+    param_dist = {
+        "regressor__n_estimators": [200, 300, 500],
+        "regressor__max_depth": [None, 10, 15, 20],
+        "regressor__min_samples_split": [2, 5, 10],
+        "regressor__min_samples_leaf": [1, 2, 4],
+        "regressor__max_features": ["sqrt", "log2", 0.8],
+    }
+
+    cv = KFold(n_splits=5, shuffle=True, random_state=42)
+    search = RandomizedSearchCV(
+        rf_base,
+        param_distributions=param_dist,
+        n_iter=15,
+        cv=cv,
+        scoring="neg_root_mean_squared_error",
+        random_state=42,
+        n_jobs=-1,
+    )
+    search.fit(X_train, y_train)
+
+    best_rf_pipeline = search.best_estimator_
+    print(f"Best RF Params: {search.best_params_}\n")
+    rf_metrics = evaluate_model(
+        best_rf_pipeline, X_train, y_train, X_test, y_test, "Tuned Random Forest Regressor"
+    )
+
+    # 3. Simpan Hasil Evaluasi ke logs/training_log.csv
+    log_path = os.path.join(logs_dir, "training_log.csv")
+    with open(log_path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["model", "cv_rmse_mean", "cv_rmse_std", "test_mae", "test_rmse", "test_r2"])
+        writer.writerow([
+            "MultipleLinearRegression",
+            f"{mlr_metrics['cv_rmse_mean']:.6f}",
+            f"{mlr_metrics['cv_rmse_std']:.6f}",
+            f"{mlr_metrics['test_mae']:.6f}",
+            f"{mlr_metrics['test_rmse']:.6f}",
+            f"{mlr_metrics['test_r2']:.6f}",
+        ])
+        writer.writerow([
+            "RandomForestRegressor",
+            f"{rf_metrics['cv_rmse_mean']:.6f}",
+            f"{rf_metrics['cv_rmse_std']:.6f}",
+            f"{rf_metrics['test_mae']:.6f}",
+            f"{rf_metrics['test_rmse']:.6f}",
+            f"{rf_metrics['test_r2']:.6f}",
+        ])
+
+    # 4. Simpan Model & Preprocessor ke saved_model/
+    print("--- Saving Models ---")
+    joblib.dump(
+        best_rf_pipeline.named_steps["preprocessor"],
+        os.path.join(saved_model_dir, "preprocessor.pkl"),
+    )
+    joblib.dump(
+        best_rf_pipeline.named_steps["regressor"],
+        os.path.join(saved_model_dir, "rf_model.pkl"),
+    )
+    joblib.dump(
+        mlr_pipeline,
+        os.path.join(saved_model_dir, "mlr_pipeline.pkl"),
+    )
+    print(f"Model & preprocessor berhasil disimpan di '{saved_model_dir}/'")
+
 
 if __name__ == "__main__":
     main()

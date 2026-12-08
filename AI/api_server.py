@@ -1,10 +1,11 @@
 import os
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
 import uvicorn
-from src.inference.predict import load_inference_components, preprocess_input, predict
-from google import genai
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from google import genai
+from pydantic import BaseModel
+
+from src.inference.predict import ExamScorePredictor, predict, preprocess_input
 
 try:
     from dotenv import load_dotenv
@@ -12,8 +13,7 @@ try:
 except ImportError:
     pass
 
-
-# Configure Google Gemini API Key
+# Konfigurasi Google Gemini API Key
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
@@ -21,24 +21,27 @@ app = FastAPI(title="Exam Score Predictor AI")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Atau ganti dengan domain frontend saat production
+    allow_origins=["*"],  # Ganti dengan domain frontend saat production
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-# Load inference components
-# Set environment variable USE_VERTEX=true to enable Vertex AI inference
+
+# Load komponen inferensi (Local Scikit-Learn vs Vertex AI)
 use_vertex = bool(os.getenv("VERTEX_ENDPOINT_ID"))
 
-# Unified helper that returns the appropriate components
-from google_ai_client import get_inference_components, vertex_predict
-model, preprocessor, endpoint_resource = get_inference_components(use_vertex)
-# ``model`` is None when using Vertex AI; ``endpoint_resource`` holds the full resource name
 if use_vertex:
+    from google_ai_client import get_inference_components, vertex_predict
+    model, preprocessor, endpoint_resource = get_inference_components(use_vertex=True)
+    predictor = None
     print(f"🔧 Using Vertex AI endpoint: {endpoint_resource}")
 else:
-    print("✅ Loaded local TensorFlow model and preprocessor")
+    predictor = ExamScorePredictor(model_dir="saved_model")
+    model = predictor.model
+    preprocessor = predictor.preprocessor
     endpoint_resource = None
+    print("✅ Loaded local Scikit-Learn (Random Forest) model and preprocessor")
+
 
 class PredictionRequest(BaseModel):
     Hours_Studied: int
@@ -61,37 +64,54 @@ class PredictionRequest(BaseModel):
     Distance_from_Home: str
     Gender: str
 
+
+class ChatRequest(BaseModel):
+    student_stats: PredictionRequest
+    user_message: str
+
+
+def run_inference(input_dict: dict) -> float:
+    if use_vertex:
+        score = vertex_predict(endpoint_resource, [input_dict])[0]
+        return round(float(max(0.0, min(100.0, score))), 2)
+    return predictor.predict(input_dict)
+
+
 @app.get("/")
 def health_check():
-    return {"status": "ok", "message": "Exam Score Predictor is running."}
+    return {
+        "status": "ok",
+        "model_type": "RandomForestRegressor + MLR Baseline",
+        "message": "Exam Score Predictor is running.",
+    }
+
 
 @app.post("/predict")
 def predict_score(request: PredictionRequest):
     try:
-        input_dict = request.dict()
-        processed_data = preprocess_input(input_dict, preprocessor)
-        score = predict(model, processed_data)
-        
+        input_dict = request.model_dump()
+        score = run_inference(input_dict)
+
         return {
             "predicted_exam_score": score,
-            "status": "success"
+            "status": "success",
         }
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-def generate_recommendations(model, preprocessor, baseline_input, baseline_score):
-    recommendations = []
 
+def generate_recommendations(baseline_input: dict, baseline_score: float) -> list[dict]:
+    recommendations = []
     scenarios = []
 
-    # 0. Attendance (Faktor terkuat berdasarkan hasil EDA)
+    # 0. Attendance
     curr_att = baseline_input.get("Attendance", 0)
     if curr_att < 95:
         target_att = min(100, curr_att + 10)
         scenarios.append({
             "field": "Attendance",
             "val": target_att,
-            "desc": f"Meningkatkan tingkat kehadiran kelas dari {curr_att}% menjadi {target_att}%"
+            "desc": f"Meningkatkan tingkat kehadiran kelas dari {curr_att}% menjadi {target_att}%",
         })
 
     # 1. Study Hours
@@ -101,7 +121,7 @@ def generate_recommendations(model, preprocessor, baseline_input, baseline_score
         scenarios.append({
             "field": "Hours_Studied",
             "val": target_hours,
-            "desc": f"Meningkatkan jam belajar mingguan siswa dari {curr_hours} menjadi {target_hours} jam"
+            "desc": f"Meningkatkan jam belajar mingguan siswa dari {curr_hours} menjadi {target_hours} jam",
         })
 
     # 2. Sleep Hours
@@ -111,7 +131,7 @@ def generate_recommendations(model, preprocessor, baseline_input, baseline_score
         scenarios.append({
             "field": "Sleep_Hours",
             "val": target_sleep,
-            "desc": f"Mengoptimalkan waktu tidur siswa dari {curr_sleep} menjadi {target_sleep} jam"
+            "desc": f"Mengoptimalkan waktu tidur siswa dari {curr_sleep} menjadi {target_sleep} jam",
         })
 
     # 3. Tutoring Sessions
@@ -121,7 +141,7 @@ def generate_recommendations(model, preprocessor, baseline_input, baseline_score
         scenarios.append({
             "field": "Tutoring_Sessions",
             "val": target_tutor,
-            "desc": f"Menambah sesi tutor dari {curr_tutor} menjadi {target_tutor}"
+            "desc": f"Menambah sesi tutor dari {curr_tutor} menjadi {target_tutor}",
         })
 
     # 4. Physical Activity
@@ -131,7 +151,7 @@ def generate_recommendations(model, preprocessor, baseline_input, baseline_score
         scenarios.append({
             "field": "Physical_Activity",
             "val": target_phys,
-            "desc": f"Meningkatkan aktivitas fisik dari {curr_phys} menjadi {target_phys} jam/minggu"
+            "desc": f"Meningkatkan aktivitas fisik dari {curr_phys} menjadi {target_phys} jam/minggu",
         })
 
     # 5. Motivation
@@ -140,7 +160,7 @@ def generate_recommendations(model, preprocessor, baseline_input, baseline_score
         scenarios.append({
             "field": "Motivation_Level",
             "val": "High",
-            "desc": f"Meningkatkan motivasi belajar dari {curr_motiv} menjadi High"
+            "desc": f"Meningkatkan motivasi belajar dari {curr_motiv} menjadi High",
         })
 
     # 6. Parental Involvement
@@ -149,7 +169,7 @@ def generate_recommendations(model, preprocessor, baseline_input, baseline_score
         scenarios.append({
             "field": "Parental_Involvement",
             "val": "High",
-            "desc": f"Meningkatkan keterlibatan orang tua dari {curr_parent} menjadi High"
+            "desc": f"Meningkatkan keterlibatan orang tua dari {curr_parent} menjadi High",
         })
 
     for scenario in scenarios:
@@ -157,69 +177,33 @@ def generate_recommendations(model, preprocessor, baseline_input, baseline_score
         temp_data[scenario["field"]] = scenario["val"]
 
         try:
-            if use_vertex:
-                # Vertex AI expects a list of instances
-                score = vertex_predict(endpoint_resource, [temp_data])[0]
-            else:
-                processed = preprocess_input(
-                    temp_data,
-                    preprocessor
-                )
-                score = predict(model, processed)
-            
-            score = max(0.0, min(100.0, score))
-
+            score = run_inference(temp_data)
             improvement = score - baseline_score
 
             if improvement > 0.05:
                 recommendations.append({
                     "description": scenario["desc"],
                     "improvement": round(improvement, 2),
-                    "new_score": round(score, 2)
+                    "new_score": round(score, 2),
                 })
-
-        except:
+        except Exception:
             continue
 
-    recommendations.sort(
-        key=lambda x: x["improvement"],
-        reverse=True
-    )
-
+    recommendations.sort(key=lambda x: x["improvement"], reverse=True)
     return recommendations
 
-class ChatRequest(BaseModel):
-    student_stats: PredictionRequest
-    user_message: str
 
 @app.post("/recommend")
 def recommend(request: PredictionRequest):
     try:
-        input_dict = request.dict()
-
-        processed_data = preprocess_input(
-            input_dict,
-            preprocessor
-        )
-
-        baseline_score = predict(
-            model,
-            processed_data
-        )
-
-        baseline_score = max(
-            0.0,
-            min(100.0, baseline_score)
-        )
+        input_dict = request.model_dump()
+        baseline_score = run_inference(input_dict)
 
         recommendations = generate_recommendations(
-            model=model,
-            preprocessor=preprocessor,
             baseline_input=input_dict,
-            baseline_score=baseline_score
+            baseline_score=baseline_score,
         )
 
-        # Generate personalized and interactive explanation using Google Gemini API
         generative_explanation = ""
         try:
             if not client:
@@ -230,7 +214,7 @@ def recommend(request: PredictionRequest):
             Tugas Anda adalah menganalisis prediksi nilai ujian siswa berikut dan menyusun penjelasan yang memotivasi serta memberikan saran belajar yang konkret berdasarkan rekomendasi tindakan dari sistem AI kami.
 
             === INFORMASI SISWA ===
-            - Prediksi Nilai Ujian Saat Ini: {round(baseline_score, 2)} dari 100
+            - Prediksi Nilai Ujian Saat Ini: {baseline_score} dari 100
             - Statistik Masukan Siswa: {input_dict}
 
             === REKOMENDASI AI UNTUK PENINGKATAN ===
@@ -243,10 +227,10 @@ def recommend(request: PredictionRequest):
             3. Kalimat penyemangat penutup yang kuat.
             Tulis penjelasan dengan format Markdown yang rapi (gunakan emoji jika sesuai).
             """
-            
+
             response = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=prompt
+                model="gemini-3.5-flash-lite",
+                contents=prompt,
             )
             generative_explanation = response.text.strip()
         except Exception as gemini_err:
@@ -254,33 +238,27 @@ def recommend(request: PredictionRequest):
 
         return {
             "status": "success",
-            "predicted_exam_score": round(baseline_score, 2),
+            "predicted_exam_score": baseline_score,
             "recommendation_count": len(recommendations),
             "recommendations": recommendations,
-            "generative_explanation": generative_explanation
+            "generative_explanation": generative_explanation,
         }
 
     except Exception as e:
-        raise HTTPException(
-            status_code=400,
-            detail=str(e)
-        )
+        raise HTTPException(status_code=400, detail=str(e))
+
 
 @app.post("/chat-advisor")
 def chat_advisor(request: ChatRequest):
     try:
-        stats = request.student_stats.dict()
+        stats = request.student_stats.model_dump()
         user_msg = request.user_message
-        
-        # Calculate baseline prediction using our ML model
-        processed_data = preprocess_input(stats, preprocessor)
-        baseline_score = predict(model, processed_data)
-        baseline_score = max(0.0, min(100.0, baseline_score))
-        
+        baseline_score = run_inference(stats)
+
         if not client:
             raise HTTPException(
                 status_code=500,
-                detail="GEMINI_API_KEY is not configured in environment variables."
+                detail="GEMINI_API_KEY is not configured in environment variables.",
             )
 
         prompt = f"""
@@ -288,7 +266,7 @@ def chat_advisor(request: ChatRequest):
         Siswa saat ini memiliki statistik belajar sebagai berikut:
         {stats}
         
-        Prediksi nilai ujian mereka saat ini menggunakan model Deep Learning kami adalah: {round(baseline_score, 2)} / 100.
+        Prediksi nilai ujian mereka saat ini menggunakan model Machine Learning kami adalah: {baseline_score} / 100.
         
         Siswa mengajukan pertanyaan berikut kepada Anda:
         "{user_msg}"
@@ -298,30 +276,21 @@ def chat_advisor(request: ChatRequest):
         2. Hubungkan jawaban Anda dengan statistik belajarnya saat ini jika relevan.
         3. Format tanggapan Anda menggunakan Markdown agar mudah dibaca di aplikasi (gunakan bullet points, bold text, dll.).
         """
-        
+
         response = client.models.generate_content(
-            model="gemini-1.5-flash",
-            contents=prompt
+            model="gemini-3.5-flash-lite",
+            contents=prompt,
         )
-        
+
         return {
             "status": "success",
-            "predicted_score": round(baseline_score, 2),
-            "answer": response.text.strip()
+            "predicted_score": baseline_score,
+            "answer": response.text.strip(),
         }
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-def run_inference(input_dict: dict) -> float:
-    if use_vertex:
-        score = vertex_predict(endpoint_resource, [input_dict])[0]
-    else:
-        processed = preprocess_input(input_dict, preprocessor)
-        score = predict(model, processed)
-    return float(max(0.0, min(100.0, score)))
-    
+
 if __name__ == "__main__":
-    import os
     port = int(os.environ.get("PORT", 8000))
     uvicorn.run(app, host="0.0.0.0", port=port)
-

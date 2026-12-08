@@ -1,73 +1,99 @@
 import pandas as pd
-import numpy as np
-import tensorflow as tf
-from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import StandardScaler, OneHotEncoder
-from sklearn.impute import SimpleImputer
 from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
-import joblib
-import os
+from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler
 
-def load_data(file_path):
-    # Load dataset from file.
-    return pd.read_csv(file_path)
+ORDINAL_MAPPINGS = {
+    "Parental_Involvement": ["Low", "Medium", "High"],
+    "Access_to_Resources": ["Low", "Medium", "High"],
+    "Motivation_Level": ["Low", "Medium", "High"],
+    "Family_Income": ["Low", "Medium", "High"],
+    "Teacher_Quality": ["Low", "Medium", "High"],
+    "Peer_Influence": ["Negative", "Neutral", "Positive"],
+    "Parental_Education_Level": ["High School", "College", "Postgraduate"],
+    "Distance_from_Home": ["Near", "Moderate", "Far"],
+}
 
-def clean_data(data):
-    # Perform data cleaning operations here.
-    pass
 
-def preprocess_data(data):
-    # Normalize, encode, or transform data without data leakage.
-    X = data.drop('Academic_Readiness', axis=1)
-    y = data['Academic_Readiness']
-    
-    # Split raw data first to avoid data leakage
-    # Ratio: 45% train, 45% val, 10% test
-    # Step 1: Split into Train (45%) and Temp (55%) -> test_size = 0.55
-    # Step 2: Split Temp into Val (45% of total) and Test (10% of total) -> test_size = 10/55
-    X_train, X_temp, y_train, y_temp = train_test_split(X, y, test_size=0.55, random_state=42)
-    X_val, X_test, y_val, y_test = train_test_split(X_temp, y_temp, test_size=(10/55), random_state=42)
-    
-    numeric_features = X.select_dtypes(include=['int64', 'float64']).columns
-    categorical_features = X.select_dtypes(include=['object']).columns
-    
-    numeric_transformer = Pipeline(steps=[
-        ('imputer', SimpleImputer(strategy='median')),
-        ('scaler', StandardScaler())
-    ])
+def _remove_iqr_outliers(df: pd.DataFrame, col: str) -> pd.DataFrame:
+    q1 = df[col].quantile(0.25)
+    q3 = df[col].quantile(0.75)
+    iqr = q3 - q1
+    lower = q1 - 1.5 * iqr
+    upper = q3 + 1.5 * iqr
+    return df[(df[col] >= lower) & (df[col] <= upper)]
 
-    categorical_transformer = Pipeline(steps=[
-        ('imputer', SimpleImputer(strategy='constant', fill_value='Missing')),
-        ('onehot', OneHotEncoder(handle_unknown='ignore', sparse_output=False))
-    ])
 
-    preprocessor = ColumnTransformer(
-        transformers=[
-            ('num', numeric_transformer, list(numeric_features)),
-            ('cat', categorical_transformer, list(categorical_features))
+def load_and_split_data(csv_path: str, test_size: float = 0.2, random_state: int = 42):
+    df = pd.read_csv(csv_path)
+
+    # 1. Hapus duplikat & baris dengan target Exam_Score kosong
+    df = df.drop_duplicates().dropna(subset=["Exam_Score"]).copy()
+
+    # 2. Filter batas valid domain (0 - 100)
+    df = df[(df["Exam_Score"] >= 0) & (df["Exam_Score"] <= 100)].copy()
+    if "Attendance" in df.columns:
+        df = df[(df["Attendance"] >= 0) & (df["Attendance"] <= 100)].copy()
+
+    # 3. Hapus outlier ekstrem pada Hours_Studied & Attendance (sesuai tahap wrangling)
+    for col in ["Hours_Studied", "Attendance"]:
+        if col in df.columns:
+            df = _remove_iqr_outliers(df, col)
+
+    if "Performance_Category" in df.columns:
+        df = df.drop(columns=["Performance_Category"])
+
+    X = df.drop(columns=["Exam_Score"])
+    y = df["Exam_Score"]
+
+    return train_test_split(X, y, test_size=test_size, random_state=random_state)
+
+
+def build_preprocessor(X: pd.DataFrame, scale_numeric: bool = True) -> ColumnTransformer:
+    ordinal_cols = [col for col in ORDINAL_MAPPINGS if col in X.columns]
+    ordinal_categories = [ORDINAL_MAPPINGS[col] for col in ordinal_cols]
+
+    nominal_cols = [
+        col for col in X.select_dtypes(include=["object", "category"]).columns
+        if col not in ordinal_cols
+    ]
+    numeric_cols = X.select_dtypes(include=["int64", "float64"]).columns.tolist()
+
+    if scale_numeric:
+        # Pipeline untuk Multiple Linear Regression (Impute -> Encode -> Scale)
+        num_transformer = Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            ("scaler", StandardScaler()),
+        ])
+        ord_transformer = Pipeline([
+            ("imputer", SimpleImputer(strategy="most_frequent")),
+            ("enc", OrdinalEncoder(categories=ordinal_categories, handle_unknown="use_encoded_value", unknown_value=-1)),
+            ("scaler", StandardScaler()),
+        ])
+        nom_transformer = Pipeline([
+            ("imputer", SimpleImputer(strategy="most_frequent")),
+            ("enc", OneHotEncoder(drop="first", handle_unknown="ignore")),
+        ])
+    else:
+        # Pipeline untuk Random Forest Regressor (Impute -> Encode, tanpa scaling)
+        num_transformer = Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+        ])
+        ord_transformer = Pipeline([
+            ("imputer", SimpleImputer(strategy="most_frequent")),
+            ("enc", OrdinalEncoder(categories=ordinal_categories, handle_unknown="use_encoded_value", unknown_value=-1)),
+        ])
+        nom_transformer = Pipeline([
+            ("imputer", SimpleImputer(strategy="most_frequent")),
+            ("enc", OneHotEncoder(handle_unknown="ignore")),
         ])
 
-    # Fit and transform ONLY the training features to prevent leaking validation/test statistics
-    X_train_processed = preprocessor.fit_transform(X_train)
-    
-    # Transform validation and test features using the FITTED preprocessor (no fitting on val/test!)
-    X_val_processed = preprocessor.transform(X_val)
-    X_test_processed = preprocessor.transform(X_test)
-    
-    # Fill missing target values using the median calculated ONLY from y_train
-    y_train_median = y_train.median()
-    y_train_processed = y_train.fillna(y_train_median).values
-    y_val_processed = y_val.fillna(y_train_median).values
-    y_test_processed = y_test.fillna(y_train_median).values
-    
-    os.makedirs('saved_model', exist_ok=True)
-    joblib.dump(preprocessor, 'saved_model/preprocessor.pkl')
-    
-    return (X_train_processed, y_train_processed), (X_val_processed, y_val_processed), (X_test_processed, y_test_processed)
-
-def build_tf_dataset(features, labels, batch_size=32):
-    # Build a tf.data.Dataset for efficient training.
-    dataset = tf.data.Dataset.from_tensor_slices((features, labels))
-    dataset = dataset.shuffle(buffer_size=1024).batch(batch_size).prefetch(tf.data.AUTOTUNE)
-    return dataset
+    return ColumnTransformer(
+        transformers=[
+            ("num", num_transformer, numeric_cols),
+            ("ord", ord_transformer, ordinal_cols),
+            ("nom", nom_transformer, nominal_cols),
+        ]
+    )
