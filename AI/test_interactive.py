@@ -21,7 +21,7 @@ def print_banner():
 =========================================================
  This program allows you to enter student statistics
  and predict their final exam score using our trained
- Deep Learning model.
+ Machine Learning model.
  
  Press Enter to use the [default] value for any prompt.
 =========================================================
@@ -162,10 +162,7 @@ def main():
     
     print("⏳ Loading AI model and preprocessor (this may take a few seconds)...")
     try:
-        model, preprocessor = load_inference_components(
-            model_path="saved_model/model.keras",
-            preprocessor_path="saved_model/preprocessor.pkl"
-        )
+        model, preprocessor = load_inference_components(model_dir="saved_model")
         print("✅ Model loaded successfully!\n")
     except Exception as e:
         print(f"❌ Failed to load model components: {e}")
